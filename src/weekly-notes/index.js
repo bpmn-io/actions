@@ -7,6 +7,7 @@ import {
 
 import {
   getFirstAssignee,
+  getLatestIssue,
   getWeek,
   getNextIssueTitle,
   withAssignee
@@ -30,16 +31,14 @@ async function run() {
   const WEEKLY_LABEL = core.getInput('label')?.trim() || 'weekly';
   core.debug(`Issue Label: ${JSON.stringify(WEEKLY_LABEL)}`);
 
-  const issue = github.context.payload.issue;
-  core.debug(`Issue: ${JSON.stringify(issue)}`);
-
   const repository = github.context.payload.repository;
 
   const token = core.getInput('token');
 
   const includeCommunityWorker = core.getBooleanInput('community-worker');
 
-  const octokitRest = github.getOctokit(token).rest;
+  const octokit = github.getOctokit(token);
+  const octokitRest = octokit.rest;
   const _getIssues = async (options) => {
     options = {
       owner: repository.owner.login,
@@ -96,8 +95,23 @@ async function run() {
     return weeklyNote;
   };
 
-  if (!hasLabel(issue, WEEKLY_LABEL)) {
+  // use the issue from the event; outside of issue events (i.e. `schedule`,
+  // `workflow_dispatch`) fall back to the most recent weekly issue
+  const eventIssue = github.context.payload.issue;
+  const issue = eventIssue || await getLatestIssue(octokit, {
+    owner: repository.owner.login,
+    repo: repository.name,
+    label: WEEKLY_LABEL
+  });
+  core.debug(`Issue: ${JSON.stringify(issue)}`);
+
+  if (!issue || !hasLabel(issue, WEEKLY_LABEL)) {
     return;
+  }
+
+  // do not follow up on a weekly that is still in progress
+  if (!eventIssue && issue.state !== 'closed') {
+    return core.info(`Latest weekly issue ${issue.html_url} is still open, skipping`);
   }
 
   const currentWeek = getCurrentWeek();

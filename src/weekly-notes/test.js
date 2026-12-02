@@ -3,7 +3,8 @@ import {
   getNextIssueTitle,
   getFirstAssignee,
   withAssignee,
-  evaluateTemplate
+  evaluateTemplate,
+  getLatestIssue
 } from './util.js';
 
 describe('weekly-notes/util', function() {
@@ -188,6 +189,111 @@ describe('weekly-notes/util', function() {
       ].forEach(value => {
         expect(() => withAssignee(issueContents, value)).to.throw('assignee must be provided');
       });
+    });
+  });
+
+
+  describe('#getLatestIssue', function() {
+
+    function createOctokit(pages) {
+      const calls = [];
+
+      return {
+        calls,
+        rest: { issues: { listForRepo: 'listForRepo' } },
+        paginate: {
+          async *iterator(method, params) {
+            calls.push({ method, params });
+
+            for (const data of pages) {
+              calls.at(-1).requested = (calls.at(-1).requested || 0) + 1;
+
+              yield { data };
+            }
+          }
+        }
+      };
+    }
+
+    const options = { owner: 'owner', repo: 'repo', label: 'weekly' };
+
+
+    it('should request newest issues with label', async function() {
+
+      // given
+      const octokit = createOctokit([ [ { number: 2 } ] ]);
+
+      // when
+      await getLatestIssue(octokit, options);
+
+      // then
+      expect(octokit.calls[0].method).to.equal('listForRepo');
+      expect(octokit.calls[0].params).to.include({
+        owner: 'owner',
+        repo: 'repo',
+        labels: 'weekly',
+        state: 'all',
+        sort: 'created',
+        direction: 'desc'
+      });
+    });
+
+
+    it('should return first issue', async function() {
+
+      // given
+      const octokit = createOctokit([ [ { number: 2 }, { number: 1 } ] ]);
+
+      // when
+      const issue = await getLatestIssue(octokit, options);
+
+      // then
+      expect(issue.number).to.equal(2);
+    });
+
+
+    it('should skip pull requests', async function() {
+
+      // given
+      const octokit = createOctokit([ [ { number: 3, pull_request: {} }, { number: 2 } ] ]);
+
+      // when
+      const issue = await getLatestIssue(octokit, options);
+
+      // then
+      expect(issue.number).to.equal(2);
+    });
+
+
+    it('should paginate past pull requests', async function() {
+
+      // given
+      const octokit = createOctokit([
+        [ { number: 4, pull_request: {} } ],
+        [ { number: 3, pull_request: {} } ],
+        [ { number: 2 } ],
+        [ { number: 1 } ]
+      ]);
+
+      // when
+      const issue = await getLatestIssue(octokit, options);
+
+      // then
+      expect(issue.number).to.equal(2);
+      expect(octokit.calls[0].requested).to.equal(3);
+    });
+
+
+    it('should return <undefined> if no issue found', async function() {
+
+      // given
+      const octokit = createOctokit([ [ { number: 1, pull_request: {} } ], [] ]);
+
+      // when
+      const issue = await getLatestIssue(octokit, options);
+
+      // then
+      expect(issue).to.be.undefined;
     });
   });
 });

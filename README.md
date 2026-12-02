@@ -133,6 +133,8 @@ jobs:
 
 Automatically create the issue for the next modeling weekly.
 
+When triggered by an `issues` event, the closed issue is used as the previous weekly. For other events (i.e. `schedule`, `workflow_dispatch`), the most recent issue with the weekly `label` is used. If that issue is still open, no follow-up is created.
+
 ### Parameters
 
 - `template-path`: Path to the template file. Default: `.github/ISSUE_TEMPLATE/WEEKLY_NOTE.md`
