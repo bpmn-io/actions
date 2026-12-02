@@ -103,3 +103,36 @@ export function withAssignee(issueContents, assignee) {
   const assigneeTag = `<!-- assignee: @${assignee.login} -->`;
   return `${issueContents}\n\n${assigneeTag}`;
 }
+
+
+/**
+ * Get the most recent issue with the given label, ignoring pull requests.
+ *
+ * @param {Object} octokit
+ * @param {Object} options
+ * @param {string} options.owner
+ * @param {string} options.repo
+ * @param {string} options.label
+ *
+ * @returns {Promise<Object|undefined>}
+ */
+export async function getLatestIssue(octokit, { owner, repo, label }) {
+  const iterator = octokit.paginate.iterator(octokit.rest.issues.listForRepo, {
+    owner,
+    repo,
+    labels: label,
+    state: 'all',
+    sort: 'created',
+    direction: 'desc',
+    per_page: 100
+  });
+
+  // the issues endpoint returns pull requests, too
+  for await (const { data } of iterator) {
+    const issue = data.find(issue => !issue.pull_request);
+
+    if (issue) {
+      return issue;
+    }
+  }
+}

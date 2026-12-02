@@ -32481,7 +32481,7 @@ function notice(message, properties = {}) {
  * @param message info message
  */
 function info(message) {
-    process.stdout.write(message + os.EOL);
+    process.stdout.write(message + external_os_namespaceObject.EOL);
 }
 /**
  * Begin an output group.
@@ -37868,6 +37868,39 @@ function withAssignee(issueContents, assignee) {
   return `${issueContents}\n\n${assigneeTag}`;
 }
 
+
+/**
+ * Get the most recent issue with the given label, ignoring pull requests.
+ *
+ * @param {Object} octokit
+ * @param {Object} options
+ * @param {string} options.owner
+ * @param {string} options.repo
+ * @param {string} options.label
+ *
+ * @returns {Promise<Object|undefined>}
+ */
+async function getLatestIssue(octokit, { owner, repo, label }) {
+  const iterator = octokit.paginate.iterator(octokit.rest.issues.listForRepo, {
+    owner,
+    repo,
+    labels: label,
+    state: 'all',
+    sort: 'created',
+    direction: 'desc',
+    per_page: 100
+  });
+
+  // the issues endpoint returns pull requests, too
+  for await (const { data } of iterator) {
+    const issue = data.find(issue => !issue.pull_request);
+
+    if (issue) {
+      return issue;
+    }
+  }
+}
+
 ;// CONCATENATED MODULE: ./src/shared/util.js
 
 
@@ -37953,16 +37986,14 @@ async function run() {
   const WEEKLY_LABEL = getInput('label')?.trim() || 'weekly';
   core_debug(`Issue Label: ${JSON.stringify(WEEKLY_LABEL)}`);
 
-  const issue = github_context.payload.issue;
-  core_debug(`Issue: ${JSON.stringify(issue)}`);
-
   const repository = github_context.payload.repository;
 
   const token = getInput('token');
 
   const includeCommunityWorker = getBooleanInput('community-worker');
 
-  const octokitRest = getOctokit(token).rest;
+  const octokit = getOctokit(token);
+  const octokitRest = octokit.rest;
   const _getIssues = async (options) => {
     options = {
       owner: repository.owner.login,
@@ -38019,8 +38050,23 @@ async function run() {
     return weeklyNote;
   };
 
-  if (!hasLabel(issue, WEEKLY_LABEL)) {
+  // use the issue from the event; outside of issue events (i.e. `schedule`,
+  // `workflow_dispatch`) fall back to the most recent weekly issue
+  const eventIssue = github_context.payload.issue;
+  const issue = eventIssue || await getLatestIssue(octokit, {
+    owner: repository.owner.login,
+    repo: repository.name,
+    label: WEEKLY_LABEL
+  });
+  core_debug(`Issue: ${JSON.stringify(issue)}`);
+
+  if (!issue || !hasLabel(issue, WEEKLY_LABEL)) {
     return;
+  }
+
+  // do not follow up on a weekly that is still in progress
+  if (!eventIssue && issue.state !== 'closed') {
+    return info(`Latest weekly issue ${issue.html_url} is still open, skipping`);
   }
 
   const currentWeek = getCurrentWeek();

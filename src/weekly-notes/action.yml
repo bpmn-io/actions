@@ -1,5 +1,5 @@
 name: 'Open weekly issue'
-description: 'Create new weekly issue when the last one was closed'
+description: 'Create new weekly issue when the last one was closed. Outside of issue events, follows up on the most recent weekly issue.'
 inputs:
   token:
     description: 'GITHUB_TOKEN or a repo scoped PAT'
