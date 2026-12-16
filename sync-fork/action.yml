@@ -15,6 +15,10 @@ inputs:
     description: 'Email of the sync commit author'
     required: false
     default: '41898282+github-actions[bot]@users.noreply.github.com'
+  draft:
+    description: 'Open the pull request as a draft'
+    required: false
+    default: 'false'
   dry-run:
     description: 'Compute the sync commit, but do not push it or open a pull request'
     required: false

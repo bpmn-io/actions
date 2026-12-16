@@ -12,6 +12,7 @@ import {
   createGit,
   fetchRepositories,
   fillPullRequestTemplate,
+  findDeclinedProposal,
   findPullRequestTemplate,
   findReleases,
   getPullRequestBody,
@@ -23,7 +24,8 @@ import {
 
 async function run() {
   const token = core.getInput('token', { required: true });
-  const dryRun = core.getBooleanInput('dry-run');
+  const dryRun = getBooleanInput('dry-run');
+  const draft = getBooleanInput('draft');
 
   core.setSecret(token);
   core.setOutput('created', 'false');
@@ -59,17 +61,17 @@ async function run() {
     return skip(`sync pull request ${ openSync.html_url } is still open`);
   }
 
-  const name = core.getInput('git-user-name');
-  const email = core.getInput('git-user-email');
+  const userName = core.getInput('git-user-name');
+  const userEmail = core.getInput('git-user-email');
 
   const dir = mkdtempSync(join(tmpdir(), 'sync-fork-'));
 
   try {
     const git = createGit(dir, {
-      GIT_AUTHOR_NAME: name,
-      GIT_AUTHOR_EMAIL: email,
-      GIT_COMMITTER_NAME: name,
-      GIT_COMMITTER_EMAIL: email
+      GIT_AUTHOR_NAME: userName,
+      GIT_AUTHOR_EMAIL: userEmail,
+      GIT_COMMITTER_NAME: userName,
+      GIT_COMMITTER_EMAIL: userEmail
     });
 
     fetchRepositories(git, {
@@ -98,24 +100,21 @@ async function run() {
 
     const syncBranch = getSyncBranch(latest.tag);
 
-    const { data: previousPulls } = await rest.pulls.list({
-      owner,
-      repo,
-      state: 'all',
-      head: `${ owner }:${ syncBranch }`,
-      per_page: 1
-    });
+    const declined = await findDeclinedProposal(rest, { owner, repo, branch: syncBranch });
 
-    if (previousPulls.length) {
-      return skip(`${ upstream }@${ latest.version } was already proposed in ${ previousPulls[0].html_url }`);
+    if (declined) {
+      return skip(`${ upstream }@${ latest.version } was declined in ${ declined.html_url }; delete branch ${ syncBranch } to propose it again`);
     }
 
-    const title = getSyncTitle(upstream.split('/')[1], latest.version);
+    const name = upstream.split('/')[1];
 
-    const { commit, conflicts } = squashUpstream(git, {
+    const title = getSyncTitle(name, latest.version);
+
+    const { commit, conflicts, changelog } = squashUpstream(git, {
       branch,
-      from: last.tag,
-      to: latest.tag,
+      name,
+      from: last,
+      to: latest,
       message: title
     });
 
@@ -131,7 +130,7 @@ async function run() {
 
     const body = fillPullRequestTemplate(
       await findPullRequestTemplate(rest, { owner, repo }),
-      getPullRequestBody({ upstream, from: last, to: latest, conflicts })
+      getPullRequestBody({ upstream, from: last, to: latest, conflicts, changelog })
     );
 
     if (dryRun) {
@@ -143,15 +142,47 @@ async function run() {
 
     git([ 'push', '--quiet', '--force', 'origin', `${ commit }:refs/heads/${ syncBranch }` ]);
 
-    const { data: pullRequest } = await rest.pulls.create({
-      owner,
-      repo,
-      head: syncBranch,
-      base: branch,
-      title,
-      body,
-      draft: conflicts.length > 0
-    });
+    let pullRequest;
+
+    try {
+      ({ data: pullRequest } = await rest.pulls.create({
+        owner,
+        repo,
+        head: syncBranch,
+        base: branch,
+        title,
+        body,
+        draft
+      }));
+    } catch (error) {
+      const open = await rest.pulls.list({
+        owner,
+        repo,
+        state: 'open',
+        head: `${ owner }:${ syncBranch }`,
+        per_page: 1
+      }).then(({ data }) => data[0] || null, () => undefined);
+
+      // the pull request got created after all
+      if (open) {
+        pullRequest = open;
+      } else {
+
+        // do not leave a branch behind that marks a closed sync pull request
+        // for this release as declined; only delete what this run pushed
+        if (open === null) {
+          git([
+            'push',
+            '--quiet',
+            `--force-with-lease=refs/heads/${ syncBranch }:${ commit }`,
+            'origin',
+            `:refs/heads/${ syncBranch }`
+          ], { allowedStatus: [ 1 ] });
+        }
+
+        throw error;
+      }
+    }
 
     core.setOutput('created', 'true');
     core.setOutput('pull-request-url', pullRequest.html_url);
@@ -161,6 +192,15 @@ async function run() {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+}
+
+/**
+ * @param {string} name
+ *
+ * @return {boolean} input value, `false` if not set
+ */
+function getBooleanInput(name) {
+  return core.getInput(name) ? core.getBooleanInput(name) : false;
 }
 
 run().catch((error) => {

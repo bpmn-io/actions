@@ -258,13 +258,18 @@ jobs:
 
 ## `sync-fork`
 
-Opens a pull request that squashes the changes of the latest upstream release into the default branch of the current repository, a fork. Does nothing if the fork is up to date, a sync pull request is still open, or the latest release was proposed before (closing a sync pull request skips that release).
+Opens a pull request that squashes the changes of the latest upstream release into the default branch of the current repository, a fork. Does nothing if the fork is up to date, a sync pull request is still open, or the latest release was declined: closing a sync pull request skips that release, unless you also delete its branch.
 
 The action finds the last synced upstream release in the fork's history: either a sync commit subject that names it (`sync: update to upstream foo@1.2.0`, `chore: sync with upstream v1.2.0`), or a merged upstream tag. It then applies the upstream changes between that release and the latest stable release (skipping intermediate releases) as a single commit, `sync: update to upstream <name>@<version>`.
 
+The fork keeps its own changelog and version:
+
+- `CHANGELOG.md`: the upstream changelog entries of all synced releases are added to the `Unreleased` section, below a `_Tracking upstream \`<name>@<version>\`._` line. The tracking line of an earlier, not yet released sync is updated.
+- `package.json`, `package-lock.json`: the upstream release bump is ignored; other upstream changes, such as dependency updates, are applied.
+
 The pull request body uses the pull request template of the fork (`.github/PULL_REQUEST_TEMPLATE.md`) or, as a fallback, of its organization (`<owner>/.github`), with the sync description below its first heading.
 
-Conflicting files are committed with conflict markers, and the pull request is opened as a draft listing them. Resolve the conflicts, then mark the pull request as ready for review.
+Other conflicting files are committed with conflict markers and listed in the pull request. Resolve them before merging.
 
 The action does not release the fork. After merging, release it manually.
 
@@ -273,6 +278,7 @@ The action does not release the fork. After merging, release it manually.
 - `token`: Token with `contents: write`, `pull-requests: write` and `workflows: write` on the fork. Required.
 - `upstream`: Upstream repository, as `owner/repo`. Default: the parent of the fork
 - `git-user-name`, `git-user-email`: Sync commit author. Default: `github-actions[bot]`
+- `draft`: Open the pull request as a draft. Default: `false`
 - `dry-run`: Compute the sync commit, but do not push it or open a pull request. Default: `false`
 
 ### Outputs
