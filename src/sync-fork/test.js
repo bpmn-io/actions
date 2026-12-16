@@ -5,17 +5,21 @@ import { join } from 'node:path';
 import { expect } from 'chai';
 
 import {
+  addChangelogEntries,
   createGit,
   fetchRepositories,
   fillPullRequestTemplate,
+  findDeclinedProposal,
   findLastSynced,
   findPullRequestTemplate,
   findReleases,
+  getChangelogEntries,
   getPullRequestBody,
   getSyncBranch,
   getSyncTitle,
   parseMergeTree,
   parseSyncedVersion,
+  setPackageVersion,
   sortReleaseTags,
   squashUpstream
 } from './util.js';
@@ -150,6 +154,71 @@ describe('sync-fork/util', function() {
   });
 
 
+  describe('findDeclinedProposal', function() {
+
+    const PULL = { number: 14, html_url: 'https://github.com/bpmn-io/feelin/pull/14' };
+
+    function createRest({ pulls = [], branch = false }) {
+      return {
+        pulls: {
+          list: async () => ({ data: pulls })
+        },
+        repos: {
+          getBranch: async () => {
+            if (!branch) {
+              throw Object.assign(new Error('Branch not found'), { status: 404 });
+            }
+
+            return { data: {} };
+          }
+        }
+      };
+    }
+
+    const OPTIONS = { owner: 'bpmn-io', repo: 'feelin', branch: 'sync-fork/v8.6.0' };
+
+
+    it('should find closed proposal with branch', async function() {
+
+      // given
+      const rest = createRest({ pulls: [ PULL ], branch: true });
+
+      // when
+      const declined = await findDeclinedProposal(rest, OPTIONS);
+
+      // then
+      expect(declined).to.equal(PULL);
+    });
+
+
+    it('should ignore closed proposal without branch', async function() {
+
+      // given
+      const rest = createRest({ pulls: [ PULL ] });
+
+      // when
+      const declined = await findDeclinedProposal(rest, OPTIONS);
+
+      // then
+      expect(declined).to.be.null;
+    });
+
+
+    it('should return null without proposal', async function() {
+
+      // given
+      const rest = createRest({ pulls: [], branch: true });
+
+      // when
+      const declined = await findDeclinedProposal(rest, OPTIONS);
+
+      // then
+      expect(declined).to.be.null;
+    });
+
+  });
+
+
   describe('findPullRequestTemplate', function() {
 
     function createRest(files) {
@@ -215,6 +284,333 @@ describe('sync-fork/util', function() {
   });
 
 
+  describe('setPackageVersion', function() {
+
+    it('should set package version', function() {
+
+      // given
+      const content = '{\n  "name": "foo",\n  "version": "1.1.0",\n  "dependencies": {\n    "bar": "^1.1.0"\n  }\n}\n';
+
+      // when
+      const result = setPackageVersion(content, '0.2.0');
+
+      // then
+      expect(result).to.equal('{\n  "name": "foo",\n  "version": "0.2.0",\n  "dependencies": {\n    "bar": "^1.1.0"\n  }\n}\n');
+    });
+
+
+    it('should set package lock versions', function() {
+
+      // given
+      const content = JSON.stringify({
+        version: '1.1.0',
+        packages: { '': { version: '1.1.0' }, 'node_modules/bar': { version: '1.1.0' } }
+      }, null, 2);
+
+      // when
+      const result = setPackageVersion(content, '0.2.0');
+
+      // then
+      expect(JSON.parse(result)).to.eql({
+        version: '0.2.0',
+        packages: { '': { version: '0.2.0' }, 'node_modules/bar': { version: '1.1.0' } }
+      });
+    });
+
+
+    it('should ignore nested versions', function() {
+
+      // given
+      const content = '{"config":{"version":"1"},"version":"1.1.0"}';
+
+      // when
+      const result = setPackageVersion(content, '0.2.0');
+
+      // then
+      expect(result).to.equal('{"config":{"version":"1"},"version":"0.2.0"}');
+    });
+
+
+    it('should keep file without version', function() {
+
+      // given
+      const content = '{ "name": "foo" }';
+
+      // when
+      const result = setPackageVersion(content, '0.2.0');
+
+      // then
+      expect(result).to.equal(content);
+    });
+
+
+    it('should ignore invalid JSON', function() {
+
+      // when
+      const result = setPackageVersion('{', '0.2.0');
+
+      // then
+      expect(result).to.be.null;
+    });
+
+  });
+
+
+  describe('getChangelogEntries', function() {
+
+    const CHANGELOG = [
+      '# Changelog',
+      '',
+      '## Unreleased',
+      '',
+      '___Note:__ Yet to be released changes appear here._',
+      '',
+      '## 8.6.0',
+      '',
+      '* `FEAT`: multiply durations',
+      '* `FIX`: truncate durations',
+      '',
+      '## 8.5.0',
+      '',
+      '* `PERF`: do not copy lists',
+      '',
+      '## 8.4.0',
+      '',
+      '* `PERF`: coerce on read',
+      ''
+    ].join('\n');
+
+
+    it('should collect entries of synced releases', function() {
+
+      // when
+      const entries = getChangelogEntries(CHANGELOG, { from: '8.4.0', to: '8.6.0' });
+
+      // then
+      expect(entries).to.equal([
+        '* `FEAT`: multiply durations',
+        '* `FIX`: truncate durations',
+        '* `PERF`: do not copy lists'
+      ].join('\n'));
+    });
+
+
+    it('should keep sub-sections last', function() {
+
+      // given
+      const changelog = '## 2.0.0\n\n* `FEAT`: b\n\n### Breaking Changes\n\n* b\n\n## 1.1.0\n\n* `FEAT`: a\n';
+
+      // when
+      const entries = getChangelogEntries(changelog, { from: '1.0.0', to: '2.0.0' });
+
+      // then
+      expect(entries).to.equal('* `FEAT`: b\n* `FEAT`: a\n\n### Breaking Changes\n\n* b');
+    });
+
+
+    it('should include prereleases, dropping repeated entries', function() {
+
+      // given
+      const changelog = '## 2.0.0\n\n* `FEAT`: b\n* `FEAT`: a\n\n## 2.0.0-rc.1\n\n* `FEAT`: a\n* `FIX`: c\n\n## 1.0.0\n\n* `FEAT`: x\n';
+
+      // when
+      const entries = getChangelogEntries(changelog, { from: '1.0.0', to: '2.0.0' });
+
+      // then
+      expect(entries).to.equal('* `FEAT`: b\n* `FEAT`: a\n* `FIX`: c');
+    });
+
+
+    it('should ignore headings in code blocks', function() {
+
+      // given
+      const changelog = '## 1.1.0\n\n* `FEAT`: a\n\n```md\n## Example\n\n### Usage\n```\n\n## 1.0.0\n\n* `FEAT`: x\n';
+
+      // when
+      const entries = getChangelogEntries(changelog, { from: '1.0.0', to: '1.1.0' });
+
+      // then
+      expect(entries).to.equal('* `FEAT`: a\n\n```md\n## Example\n\n### Usage\n```');
+    });
+
+
+    it('should return empty string without matching releases', function() {
+
+      // when
+      const entries = getChangelogEntries(CHANGELOG, { from: '8.6.0', to: '8.7.0' });
+
+      // then
+      expect(entries).to.equal('');
+    });
+
+  });
+
+
+  describe('addChangelogEntries', function() {
+
+    const OPTIONS = { name: 'feelin', version: '8.6.0', entries: '* `FEAT`: a\n* `FIX`: b' };
+
+
+    it('should add entries below note', function() {
+
+      // given
+      const changelog = '# Changelog\n\n## Unreleased\n\n___Note:__ Yet to be released changes appear here._\n\n## 7.2.0\n\n* `FIX`: c\n';
+
+      // when
+      const result = addChangelogEntries(changelog, OPTIONS);
+
+      // then
+      expect(result).to.equal(
+        '# Changelog\n\n## Unreleased\n\n___Note:__ Yet to be released changes appear here._\n\n' +
+        '_Tracking upstream `feelin@8.6.0`._\n\n* `FEAT`: a\n* `FIX`: b\n\n## 7.2.0\n\n* `FIX`: c\n'
+      );
+    });
+
+
+    it('should update tracking of unreleased sync', function() {
+
+      // given
+      const changelog = '## Unreleased\n\n_Tracking upstream `feelin@8.5.0`._\n\n* `PERF`: c\n\n## 7.2.0\n';
+
+      // when
+      const result = addChangelogEntries(changelog, OPTIONS);
+
+      // then
+      expect(result).to.equal(
+        '## Unreleased\n\n_Tracking upstream `feelin@8.6.0`._\n\n* `FEAT`: a\n* `FIX`: b\n* `PERF`: c\n\n## 7.2.0\n'
+      );
+    });
+
+
+    it('should keep sub-sections below existing entries', function() {
+
+      // given
+      const changelog = '## Unreleased\n\n_Tracking upstream `feelin@8.5.0`._\n\n* `PERF`: c\n\n## 7.2.0\n';
+
+      // when
+      const result = addChangelogEntries(changelog, { ...OPTIONS, entries: '* `FEAT`: a\n\n### Breaking Changes\n\n* a' });
+
+      // then
+      expect(result).to.equal(
+        '## Unreleased\n\n_Tracking upstream `feelin@8.6.0`._\n\n* `FEAT`: a\n* `PERF`: c\n\n### Breaking Changes\n\n* a\n\n## 7.2.0\n'
+      );
+    });
+
+
+    it('should add entries to linked unreleased section', function() {
+
+      // given
+      const changelog = '## [Unreleased](https://example.com/compare)\n\n## 7.2.0\n';
+
+      // when
+      const result = addChangelogEntries(changelog, OPTIONS);
+
+      // then
+      expect(result).to.equal(
+        '## [Unreleased](https://example.com/compare)\n\n_Tracking upstream `feelin@8.6.0`._\n\n* `FEAT`: a\n* `FIX`: b\n\n## 7.2.0\n'
+      );
+    });
+
+
+    it('should keep changelog already tracking the release', function() {
+
+      // given
+      const changelog = '## Unreleased\n\n_Tracking upstream `feelin@8.6.0`._\n\n* `FEAT`: a\n* `FIX`: b\n\n## 7.2.0\n';
+
+      // when
+      const result = addChangelogEntries(changelog, OPTIONS);
+
+      // then
+      expect(result).to.equal(changelog);
+    });
+
+
+    it('should not split existing entries at headings in code blocks', function() {
+
+      // given
+      const changelog = '## Unreleased\n\n* `FEAT`: c\n\n```md\n### Example\n```\n\n## 7.2.0\n';
+
+      // when
+      const result = addChangelogEntries(changelog, OPTIONS);
+
+      // then
+      expect(result).to.equal(
+        '## Unreleased\n\n_Tracking upstream `feelin@8.6.0`._\n\n* `FEAT`: a\n* `FIX`: b\n\n* `FEAT`: c\n\n```md\n### Example\n```\n\n## 7.2.0\n'
+      );
+    });
+
+
+    it('should add entries to bracketed unreleased section', function() {
+
+      // given
+      const changelog = '## [Unreleased]\n\n## 7.2.0\n';
+
+      // when
+      const result = addChangelogEntries(changelog, OPTIONS);
+
+      // then
+      expect(result).to.equal('## [Unreleased]\n\n_Tracking upstream `feelin@8.6.0`._\n\n* `FEAT`: a\n* `FIX`: b\n\n## 7.2.0\n');
+    });
+
+
+    it('should keep entry directly following tracking line', function() {
+
+      // given
+      const changelog = '## Unreleased\n\n_Tracking upstream `feelin@8.5.0`._\n* `PERF`: c\n\n## 7.2.0\n';
+
+      // when
+      const result = addChangelogEntries(changelog, OPTIONS);
+
+      // then
+      expect(result).to.equal(
+        '## Unreleased\n\n_Tracking upstream `feelin@8.6.0`._\n\n* `FEAT`: a\n* `FIX`: b\n* `PERF`: c\n\n## 7.2.0\n'
+      );
+    });
+
+
+    it('should keep heading directly following tracking line', function() {
+
+      // given
+      const changelog = '## Unreleased\n\n_Tracking upstream `feelin@8.5.0`._\n## 7.2.0\n';
+
+      // when
+      const result = addChangelogEntries(changelog, OPTIONS);
+
+      // then
+      expect(result).to.equal('## Unreleased\n\n_Tracking upstream `feelin@8.6.0`._\n\n* `FEAT`: a\n* `FIX`: b\n\n## 7.2.0\n');
+    });
+
+
+    it('should add unreleased section', function() {
+
+      // given
+      const changelog = '# Changelog\n\n## 7.2.0\n\n* `FIX`: c\n';
+
+      // when
+      const result = addChangelogEntries(changelog, OPTIONS);
+
+      // then
+      expect(result).to.equal(
+        '# Changelog\n\n## Unreleased\n\n_Tracking upstream `feelin@8.6.0`._\n\n* `FEAT`: a\n* `FIX`: b\n\n## 7.2.0\n\n* `FIX`: c\n'
+      );
+    });
+
+
+    it('should add tracking line without entries', function() {
+
+      // given
+      const changelog = '## Unreleased\n\n## 7.2.0\n';
+
+      // when
+      const result = addChangelogEntries(changelog, { ...OPTIONS, entries: '' });
+
+      // then
+      expect(result).to.equal('## Unreleased\n\n_Tracking upstream `feelin@8.6.0`._\n\n## 7.2.0\n');
+    });
+
+  });
+
+
   describe('git', function() {
 
     this.timeout(20000);
@@ -228,7 +624,42 @@ describe('sync-fork/util', function() {
       GIT_CONFIG_NOSYSTEM: '1'
     };
 
+    const NOTE = '___Note:__ Yet to be released changes appear here._';
+
     let root, upstreamDir, forkDir, workDir;
+
+    function pkg(name, version, dependency) {
+      return JSON.stringify({ name, version, dependencies: { dep: dependency } }, null, 2) + '\n';
+    }
+
+    function lock(name, version, dependency) {
+      return JSON.stringify({
+        name,
+        version,
+        lockfileVersion: 3,
+        packages: { '': { name, version, dependencies: { dep: dependency } } }
+      }, null, 2) + '\n';
+    }
+
+    function changelog(...sections) {
+      return [ '# Changelog', '', '## Unreleased', '', NOTE, '', ...sections ].join('\n');
+    }
+
+    function upstreamFiles(version, dependency, sections) {
+      return {
+        'package.json': pkg('upstream', version, dependency),
+        'package-lock.json': lock('upstream', version, dependency),
+        'CHANGELOG.md': changelog(...sections)
+      };
+    }
+
+    function forkFiles(version, dependency, sections) {
+      return {
+        'package.json': pkg('@fork/upstream', version, dependency),
+        'package-lock.json': lock('@fork/upstream', version, dependency),
+        'CHANGELOG.md': changelog(...sections)
+      };
+    }
 
     function commit(dir, files, message) {
       const git = createGit(dir, ENV);
@@ -241,29 +672,69 @@ describe('sync-fork/util', function() {
       git([ 'commit', '--quiet', '-m', message ]);
     }
 
-    function setup({ squashed }) {
+    function setup({ squashed = true } = {}) {
       const upstream = createGit(upstreamDir, ENV);
 
       upstream([ 'init', '--quiet', '--initial-branch=main' ]);
-      commit(upstreamDir, { 'index.js': 'a\n', 'package.json': '1.0.0\n' }, 'initial');
+      commit(upstreamDir, {
+        'index.js': 'a\n',
+        ...upstreamFiles('1.0.0', '^1.0.0', [ '## 1.0.0', '', '* `FEAT`: a', '' ])
+      }, 'initial');
       upstream([ 'tag', 'v1.0.0' ]);
 
       createGit(root, ENV)([ 'clone', '--quiet', upstreamDir, forkDir ]);
-      commit(forkDir, { 'package.json': 'fork 1.0.0\n', 'FORK.md': 'fork\n' }, 'chore: adjust to fork');
+      commit(forkDir, {
+        'FORK.md': 'fork\n',
+        ...forkFiles('0.1.0', '^1.0.0', [ '## 0.1.0', '', '* `FEAT`: a', '' ])
+      }, 'chore: adjust to fork');
 
-      commit(upstreamDir, { 'index.js': 'a\nb\n', 'package.json': '1.1.0\n' }, 'feat: b');
+      commit(upstreamDir, {
+        'index.js': 'a\nb\n',
+        ...upstreamFiles('1.1.0', '^1.0.0', [ '## 1.1.0', '', '* `FEAT`: b', '', '## 1.0.0', '', '* `FEAT`: a', '' ])
+      }, 'feat: b');
       upstream([ 'tag', 'v1.1.0' ]);
 
+      const syncedFork = forkFiles('0.2.0', '^1.0.0', [ '## 0.2.0', '', '* `FEAT`: b', '', '## 0.1.0', '', '* `FEAT`: a', '' ]);
+
       if (squashed) {
-        commit(forkDir, { 'index.js': 'a\nb\n' }, 'sync: update to upstream upstream@1.1.0');
+        commit(forkDir, { 'index.js': 'a\nb\n', ...syncedFork }, 'sync: update to upstream upstream@1.1.0');
       } else {
         createGit(forkDir, ENV)([ 'pull', '--quiet', '--no-rebase', '--no-edit', 'origin', 'v1.1.0' ], { allowedStatus: [ 1 ] });
-        commit(forkDir, { 'package.json': 'fork 1.1.0\n' }, 'chore: synchronize with upstream v1.1.0');
+        commit(forkDir, syncedFork, 'chore: synchronize with upstream v1.1.0');
       }
 
-      commit(upstreamDir, { 'index.js': 'a\nb\nc\n', 'package.json': '1.2.0\n', 'NEW.md': 'new\n' }, 'feat: c');
+      commit(upstreamDir, {
+        'index.js': 'a\nb\nc\n',
+        'NEW.md': 'new\n',
+        ...upstreamFiles('1.2.0', '^1.1.0', [
+          '## 1.2.0', '', '* `FEAT`: c', '',
+          '## 1.1.1', '', '* `FIX`: b', '',
+          '## 1.1.0', '', '* `FEAT`: b', '',
+          '## 1.0.0', '', '* `FEAT`: a', ''
+        ])
+      }, 'feat: c');
       upstream([ 'tag', 'v1.2.0' ]);
       upstream([ 'tag', 'v2.0.0-alpha.0' ]);
+    }
+
+    function sync() {
+      const git = createGit(workDir, ENV);
+
+      fetchRepositories(git, { forkUrl: forkDir, upstreamUrl: upstreamDir, branch: 'main' });
+
+      const { last, latest } = findReleases(git, { branch: 'main' });
+
+      const result = squashUpstream(git, {
+        branch: 'main',
+        name: 'upstream',
+        from: last,
+        to: latest,
+        message: `sync: update to upstream upstream@${ latest.version }`
+      });
+
+      const show = (path) => git([ 'show', `${ result.commit }:${ path }` ], { trim: false }).stdout;
+
+      return { git, last, latest, show, ...result };
     }
 
     beforeEach(function() {
@@ -288,42 +759,161 @@ describe('sync-fork/util', function() {
         // given
         setup({ squashed });
 
-        const git = createGit(workDir, ENV);
-
-        fetchRepositories(git, { forkUrl: forkDir, upstreamUrl: upstreamDir, branch: 'main' });
-
         // when
-        const { last, latest } = findReleases(git, { branch: 'main' });
-
-        const { commit, conflicts } = squashUpstream(git, {
-          branch: 'main',
-          from: last.tag,
-          to: latest.tag,
-          message: 'sync: update to upstream upstream@1.2.0'
-        });
+        const { git, last, latest, commit, conflicts, show } = sync();
 
         // then
         expect(last.tag).to.equal('v1.1.0');
         expect(latest.tag).to.equal('v1.2.0');
 
-        expect(conflicts).to.eql([ 'package.json' ]);
+        expect(conflicts).to.be.empty;
 
         expect(git([ 'rev-list', '--parents', '-n', '1', commit ]).stdout.split(' ')).to.have.length(2);
-        expect(git([ 'show', `${ commit }:index.js` ]).stdout).to.equal('a\nb\nc');
-        expect(git([ 'show', `${ commit }:NEW.md` ]).stdout).to.equal('new');
-        expect(git([ 'show', `${ commit }:FORK.md` ]).stdout).to.equal('fork');
-        expect(git([ 'show', `${ commit }:package.json` ]).stdout).to.contain('<<<<<<<');
+        expect(show('index.js')).to.equal('a\nb\nc\n');
+        expect(show('NEW.md')).to.equal('new\n');
+        expect(show('FORK.md')).to.equal('fork\n');
       });
 
     }
 
 
+    it('should keep fork version, applying upstream dependency changes', function() {
+
+      // given
+      setup();
+
+      // when
+      const { show } = sync();
+
+      // then
+      expect(show('package.json')).to.equal(pkg('@fork/upstream', '0.2.0', '^1.1.0'));
+      expect(show('package-lock.json')).to.equal(lock('@fork/upstream', '0.2.0', '^1.1.0'));
+    });
+
+
+    it('should add upstream changelog entries', function() {
+
+      // given
+      setup();
+
+      // when
+      const { show, changelog: status } = sync();
+
+      // then
+      expect(status).to.equal('updated');
+      expect(show('CHANGELOG.md')).to.equal(changelog(
+        '_Tracking upstream `upstream@1.2.0`._', '',
+        '* `FEAT`: c',
+        '* `FIX`: b', '',
+        '## 0.2.0', '', '* `FEAT`: b', '',
+        '## 0.1.0', '', '* `FEAT`: a', ''
+      ));
+    });
+
+
+    it('should describe upstream changes in commit message', function() {
+
+      // given
+      setup();
+
+      // when
+      const { git, commit } = sync();
+
+      // then
+      expect(git([ 'log', '-1', '--format=%B', commit ]).stdout).to.equal(
+        'sync: update to upstream upstream@1.2.0\n\nTracking upstream upstream@1.2.0.\n\n* `FEAT`: c\n* `FIX`: b'
+      );
+    });
+
+
+    it('should sync release changing changelog and version only', function() {
+
+      // given
+      setup();
+
+      commit(forkDir, { 'index.js': 'a\nb\nc\n', 'NEW.md': 'new\n' }, 'chore: apply upstream changes');
+
+      commit(upstreamDir, upstreamFiles('1.2.1', '^1.1.0', [
+        '## 1.2.1', '', '* `DOCS`: d', '',
+        '## 1.2.0', '', '* `FEAT`: c', ''
+      ]), 'chore: release v1.2.1');
+      createGit(upstreamDir, ENV)([ 'tag', 'v1.2.1' ]);
+
+      const git = createGit(workDir, ENV);
+
+      fetchRepositories(git, { forkUrl: forkDir, upstreamUrl: upstreamDir, branch: 'main' });
+
+      // when
+      const { commit: syncCommit } = squashUpstream(git, {
+        branch: 'main',
+        name: 'upstream',
+        from: { tag: 'v1.2.0', version: '1.2.0' },
+        to: { tag: 'v1.2.1', version: '1.2.1' },
+        message: 'sync: update to upstream upstream@1.2.1'
+      });
+
+      // then
+      expect(git([ 'diff', '--name-only', `${ syncCommit }^`, syncCommit ]).stdout).to.equal('CHANGELOG.md');
+    });
+
+
+    it('should create fork changelog', function() {
+
+      // given
+      setup();
+
+      createGit(forkDir, ENV)([ 'rm', '--quiet', 'CHANGELOG.md' ]);
+      createGit(forkDir, ENV)([ 'commit', '--quiet', '-m', 'chore: remove changelog' ]);
+
+      // when
+      const { show } = sync();
+
+      // then
+      expect(show('CHANGELOG.md')).to.equal(
+        '# Changelog\n\n## Unreleased\n\n_Tracking upstream `upstream@1.2.0`._\n\n* `FEAT`: c\n* `FIX`: b\n'
+      );
+    });
+
+
+    it('should not conflict on fork version in compact package', function() {
+
+      // given
+      setup();
+
+      commit(upstreamDir, { 'package.json': '{"name":"upstream","version":"1.3.0","dependencies":{"dep":"^1.3.0"}}\n' }, 'chore: compact');
+      createGit(upstreamDir, ENV)([ 'tag', 'v1.3.0' ]);
+      commit(upstreamDir, { 'package.json': '{"name":"upstream","version":"1.4.0","dependencies":{"dep":"^1.4.0"}}\n' }, 'deps: update');
+      createGit(upstreamDir, ENV)([ 'tag', 'v1.4.0' ]);
+
+      commit(forkDir, { 'package.json': '{"name":"upstream","version":"0.3.0","dependencies":{"dep":"^1.3.0"}}\n' }, 'sync: update to upstream upstream@1.3.0');
+
+      const git = createGit(workDir, ENV);
+
+      fetchRepositories(git, { forkUrl: forkDir, upstreamUrl: upstreamDir, branch: 'main' });
+
+      // when
+      const { commit: syncCommit, conflicts } = squashUpstream(git, {
+        branch: 'main',
+        name: 'upstream',
+        from: { tag: 'v1.3.0', version: '1.3.0' },
+        to: { tag: 'v1.4.0', version: '1.4.0' },
+        message: 'sync: update to upstream upstream@1.4.0'
+      });
+
+      // then
+      expect(conflicts).to.be.empty;
+      expect(git([ 'show', `${ syncCommit }:package.json` ]).stdout).to.equal(
+        '{"name":"upstream","version":"0.3.0","dependencies":{"dep":"^1.4.0"}}'
+      );
+    });
+
+
     it('should sync conflicts that leave the tree unchanged', function() {
 
       // given
-      setup({ squashed: true });
+      setup();
 
-      commit(forkDir, { 'NEW.md': 'fork\n', 'index.js': 'a\nb\nc\n', 'package.json': '1.3.0\n' }, 'chore: fork changes');
+      commit(forkDir, { 'NEW.md': 'fork\n', 'index.js': 'a\nb\nc\n' }, 'chore: fork changes');
 
       createGit(upstreamDir, ENV)([ 'rm', '--quiet', 'NEW.md' ]);
       createGit(upstreamDir, ENV)([ 'commit', '--quiet', '-m', 'chore: remove NEW.md' ]);
@@ -336,8 +926,9 @@ describe('sync-fork/util', function() {
       // when
       const { commit: syncCommit, conflicts } = squashUpstream(git, {
         branch: 'main',
-        from: 'v1.2.0',
-        to: 'v1.3.0',
+        name: 'upstream',
+        from: { tag: 'v1.2.0', version: '1.2.0' },
+        to: { tag: 'v1.3.0', version: '1.3.0' },
         message: 'sync: update to upstream upstream@1.3.0'
       });
 
@@ -350,7 +941,7 @@ describe('sync-fork/util', function() {
     it('should detect nothing to sync', function() {
 
       // given
-      setup({ squashed: true });
+      setup();
 
       commit(forkDir, { 'index.js': 'a\nb\nc\n', 'NEW.md': 'new\n' }, 'sync: update to upstream upstream@1.2.0');
 
