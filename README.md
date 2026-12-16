@@ -256,6 +256,86 @@ jobs:
 - Pull requests created with the default `GITHUB_TOKEN` do not trigger other workflows (e.g. CI). Pass a PAT or app token via `token` if you need that.
 - Merge the pull request using a **merge commit**. Squash or rebase merges leave the source commits "unmerged", so the action opens a new pull request on the next run.
 
+## `sync-fork`
+
+Opens a pull request that squashes the changes of the latest upstream release into the default branch of the current repository, a fork. Does nothing if the fork is up to date, a sync pull request is still open, or the latest release was proposed before (closing a sync pull request skips that release).
+
+The action finds the last synced upstream release in the fork's history: either a sync commit subject that names it (`sync: update to upstream foo@1.2.0`, `chore: sync with upstream v1.2.0`), or a merged upstream tag. It then applies the upstream changes between that release and the latest stable release (skipping intermediate releases) as a single commit, `sync: update to upstream <name>@<version>`.
+
+The pull request body uses the pull request template of the fork (`.github/PULL_REQUEST_TEMPLATE.md`) or, as a fallback, of its organization (`<owner>/.github`), with the sync description below its first heading.
+
+Conflicting files are committed with conflict markers, and the pull request is opened as a draft listing them. Resolve the conflicts, then mark the pull request as ready for review.
+
+The action does not release the fork. After merging, release it manually.
+
+### Parameters
+
+- `token`: Token with `contents: write`, `pull-requests: write` and `workflows: write` on the fork. Required.
+- `upstream`: Upstream repository, as `owner/repo`. Default: the parent of the fork
+- `git-user-name`, `git-user-email`: Sync commit author. Default: `github-actions[bot]`
+- `dry-run`: Compute the sync commit, but do not push it or open a pull request. Default: `false`
+
+### Outputs
+
+- `created`: `true` if a pull request got created, otherwise `false`
+- `version`: Upstream version to sync, if the fork is behind
+- `conflicts`: JSON array of files committed with conflict markers
+- `pull-request-url`: URL of the created, or still open, sync pull request
+- `pull-request-number`: Number of the created, or still open, sync pull request
+
+### Usage
+
+Add the workflow to the fork. It authenticates as a GitHub App installed on the fork, so CI runs on the sync pull request:
+
+```yml
+# .github/workflows/SYNC_FORK.yml
+name: SYNC_FORK
+on:
+  schedule:
+    - cron: '0 6 * * *'
+  workflow_dispatch:
+    inputs:
+      dry-run:
+        description: 'Compute the sync commit only, do not push or open a pull request'
+        type: boolean
+        default: false
+permissions:
+  contents: read
+concurrency:
+  group: sync-fork
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Create app token
+        id: app-token
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ vars.APP_CLIENT_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+          permission-workflows: write
+      - name: Get app user
+        id: app-user
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          APP_SLUG: ${{ steps.app-token.outputs.app-slug }}
+        run: echo "id=$(gh api "/users/${APP_SLUG}%5Bbot%5D" --jq .id)" >> "$GITHUB_OUTPUT"
+      - name: Sync fork
+        uses: bpmn-io/actions/sync-fork@v1
+        with:
+          token: ${{ steps.app-token.outputs.token }}
+          git-user-name: ${{ steps.app-token.outputs.app-slug }}[bot]
+          git-user-email: ${{ steps.app-user.outputs.id }}+${{ steps.app-token.outputs.app-slug }}[bot]@users.noreply.github.com
+          dry-run: ${{ inputs.dry-run || false }}
+```
+
+### Notes
+
+- Pull requests created with the default `GITHUB_TOKEN` do not trigger other workflows (e.g. CI). Use an app token.
+- Upstream changes to `.github/workflows` require the `workflows: write` permission to push.
+
 ## `setup`
 
 Setup your runner so things just work.

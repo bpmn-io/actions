@@ -11,6 +11,7 @@
     "build:pull-request-quality": "ncc build src/pull-request-quality/index.js -o pull-request-quality/ && copyfiles -f src/pull-request-quality/action.yml pull-request-quality",
     "build:weekly-notes": "ncc build src/weekly-notes/index.js -o weekly-notes/ && copyfiles -f src/weekly-notes/action.yml weekly-notes",
     "build:sync-branches": "ncc build src/sync-branches/index.js -o sync-branches/ && copyfiles -f src/sync-branches/action.yml sync-branches",
+    "build:sync-fork": "ncc build src/sync-fork/index.js -o sync-fork/ && copyfiles -f src/sync-fork/action.yml sync-fork",
     "build:setup": "mkdir -p setup && copyfiles -f src/setup/action.yml setup",
     "test": "mocha test/test.js"
   },

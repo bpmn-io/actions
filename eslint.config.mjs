@@ -6,6 +6,7 @@ const files = {
     'pull-request-quality/**',
     'weekly-notes/**',
     'sync-branches/**',
+    'sync-fork/**',
     'setup/**'
   ]
 };

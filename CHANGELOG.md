@@ -6,6 +6,7 @@ All notable changes to [@bpmn-io/actions](https://github.com/bpmn-io/actions) ar
 
 _**Note:** Yet to be released changes appear here._
 
+* `FEAT`: add `sync-fork` action
 * `FEAT`: add `sync-branches` action
 * `FEAT`: `weekly-notes` follows up on the most recent weekly issue when not triggered by an `issues` event, i.e. `schedule` or `workflow_dispatch`
 * `FIX`: `setup` does not fail when Chrome is not installed, i.e. on Linux ARM runners
