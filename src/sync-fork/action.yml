@@ -1,0 +1,35 @@
+name: 'Sync fork'
+description: 'Open a pull request squashing the changes of the latest upstream release into a fork'
+inputs:
+  token:
+    description: 'Token with contents: write, pull-requests: write and workflows: write on the fork'
+    required: true
+  upstream:
+    description: 'Upstream repository, as `owner/repo`. Defaults to the parent of the fork'
+    required: false
+  git-user-name:
+    description: 'Name of the sync commit author'
+    required: false
+    default: 'github-actions[bot]'
+  git-user-email:
+    description: 'Email of the sync commit author'
+    required: false
+    default: '41898282+github-actions[bot]@users.noreply.github.com'
+  dry-run:
+    description: 'Compute the sync commit, but do not push it or open a pull request'
+    required: false
+    default: 'false'
+outputs:
+  created:
+    description: '`true` if a pull request got created, otherwise `false`'
+  version:
+    description: 'Upstream version to sync, if the fork is behind'
+  conflicts:
+    description: 'JSON array of files committed with conflict markers'
+  pull-request-url:
+    description: 'URL of the created, or still open, sync pull request'
+  pull-request-number:
+    description: 'Number of the created, or still open, sync pull request'
+runs:
+  using: 'node24'
+  main: 'index.js'
