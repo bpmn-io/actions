@@ -267,6 +267,8 @@ The fork keeps its own changelog and version:
 - `CHANGELOG.md`: the upstream changelog entries of all synced releases are added to the `Unreleased` section, below a `_Tracking upstream \`<name>@<version>\`._` line. The tracking line of an earlier, not yet released sync is updated.
 - `package.json`, `package-lock.json`: the upstream release bump is ignored; other upstream changes, such as dependency updates, are applied.
 
+Use `ignore` to keep files as they are in the fork, e.g. its own CI workflows. Upstream changes to these files are not applied and are listed in the pull request.
+
 The pull request body uses the pull request template of the fork (`.github/PULL_REQUEST_TEMPLATE.md`) or, as a fallback, of its organization (`<owner>/.github`), with the sync description below its first heading.
 
 Other conflicting files are committed with conflict markers and listed in the pull request. Resolve them before merging.
@@ -278,6 +280,7 @@ The action does not release the fork. After merging, release it manually.
 - `token`: Token with `contents: write`, `pull-requests: write` and `workflows: write` on the fork. Required.
 - `upstream`: Upstream repository, as `owner/repo`. Default: the parent of the fork
 - `git-user-name`, `git-user-email`: Sync commit author. Default: `github-actions[bot]`
+- `ignore`: Glob patterns, one per line, of files to keep as they are in the fork (e.g. `.github/**`). Upstream changes to these are not applied. `CHANGELOG.md` is always handled as described above.
 - `draft`: Open the pull request as a draft. Default: `false`
 - `dry-run`: Compute the sync commit, but do not push it or open a pull request. Default: `false`
 
@@ -332,6 +335,8 @@ jobs:
         uses: bpmn-io/actions/sync-fork@v1
         with:
           token: ${{ steps.app-token.outputs.token }}
+          ignore: |
+            .github/**
           git-user-name: ${{ steps.app-token.outputs.app-slug }}[bot]
           git-user-email: ${{ steps.app-user.outputs.id }}+${{ steps.app-token.outputs.app-slug }}[bot]@users.noreply.github.com
           dry-run: ${{ inputs.dry-run || false }}

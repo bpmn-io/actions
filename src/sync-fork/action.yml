@@ -15,6 +15,9 @@ inputs:
     description: 'Email of the sync commit author'
     required: false
     default: '41898282+github-actions[bot]@users.noreply.github.com'
+  ignore:
+    description: 'Glob patterns, one per line, of files to keep as they are in the fork, ignoring upstream changes to them'
+    required: false
   draft:
     description: 'Open the pull request as a draft'
     required: false

@@ -39763,10 +39763,11 @@ function parseMergeTree(output) {
  * @param { { tag: string, version: string } } options.to
  * @param {string[]} options.conflicts
  * @param {'updated'|'no-entries'|'missing'} [options.changelog]
+ * @param {string[]} [options.ignored]
  *
  * @return {string}
  */
-function getPullRequestBody({ upstream, from, to, conflicts, changelog = 'updated' }) {
+function getPullRequestBody({ upstream, from, to, conflicts, changelog = 'updated', ignored = [] }) {
   const lines = [
     `Squashes upstream changes [\`${ from.tag }...${ to.tag }\`](https://github.com/${ upstream }/compare/${ from.tag }...${ to.tag }) into a single commit.`,
     '',
@@ -39777,6 +39778,15 @@ function getPullRequestBody({ upstream, from, to, conflicts, changelog = 'update
     lines.push('', 'The upstream changelog entries are added to the `Unreleased` section of `CHANGELOG.md`; the package version is kept.');
   } else if (changelog === 'no-entries') {
     lines.push('', '__Changelog:__ no upstream changelog entries found; add them to the `Unreleased` section of `CHANGELOG.md`.');
+  }
+
+  if (ignored.length) {
+    lines.push(
+      '',
+      '__Ignored:__ upstream changes to these files are not applied:',
+      '',
+      ...ignored.map(file => `* \`${ file }\``)
+    );
   }
 
   if (conflicts.length) {
@@ -39896,6 +39906,16 @@ function fillPullRequestTemplate(template, description) {
 const CHANGELOG_PATH = 'CHANGELOG.md';
 
 const PACKAGE_PATHS = [ 'package.json', 'package-lock.json' ];
+
+/**
+ * @param {string} path
+ * @param {string[]} patterns glob patterns
+ *
+ * @return {boolean}
+ */
+function isIgnored(path, patterns) {
+  return patterns.some(pattern => external_node_path_namespaceObject.posix.matchesGlob(path, pattern));
+}
 
 const PACKAGE_VERSION_PATHS = [
   [ 'version' ],
@@ -40304,6 +40324,27 @@ function findReleases(git, { branch }) {
 }
 
 /**
+ * Read an entry of a commit or tree.
+ *
+ * @param {Function} git
+ * @param {string} ref
+ * @param {string} path
+ *
+ * @return { { mode: string, type: string, oid: string } | null }
+ */
+function readEntry(git, ref, path) {
+  const entry = git([ 'ls-tree', ref, '--', path ]).stdout;
+
+  if (!entry) {
+    return null;
+  }
+
+  const [ mode, type, oid ] = entry.split('\t')[0].split(' ');
+
+  return { mode, type, oid };
+}
+
+/**
  * Read a file of a commit or tree.
  *
  * @param {Function} git
@@ -40313,19 +40354,13 @@ function findReleases(git, { branch }) {
  * @return { { mode: string, content: string } | null }
  */
 function readFile(git, ref, path) {
-  const entry = git([ 'ls-tree', ref, '--', path ]).stdout;
+  const entry = readEntry(git, ref, path);
 
-  if (!entry) {
+  if (entry?.type !== 'blob') {
     return null;
   }
 
-  const [ mode, type, oid ] = entry.split('\t')[0].split(' ');
-
-  if (type !== 'blob') {
-    return null;
-  }
-
-  return { mode, content: git([ 'cat-file', 'blob', oid ], { trim: false }).stdout };
+  return { mode: entry.mode, content: git([ 'cat-file', 'blob', entry.oid ], { trim: false }).stdout };
 }
 
 /**
@@ -40333,7 +40368,7 @@ function readFile(git, ref, path) {
  *
  * @param {Function} git
  * @param {string} ref commit or tree to start from
- * @param { Record<string, { mode: string, content: string } | null> } files
+ * @param { Record<string, { mode: string, content?: string, oid?: string } | null> } files
  *
  * @return {string} tree
  */
@@ -40352,7 +40387,7 @@ function writeTree(git, ref, files) {
         continue;
       }
 
-      const oid = git([ 'hash-object', '-w', '--stdin' ], { input: file.content }).stdout;
+      const oid = file.oid || git([ 'hash-object', '-w', '--stdin' ], { input: file.content }).stdout;
 
       git([ 'update-index', '--add', '--cacheinfo', `${ file.mode },${ oid },${ path }` ], { env });
     }
@@ -40367,14 +40402,16 @@ function writeTree(git, ref, files) {
  * Prepare both upstream sides of a sync: the fork keeps its own changelog and
  * version, so upstream changes to these are removed before merging.
  *
+ * Upstream changes to ignored files are removed, too.
+ *
  * @param {Function} git
  * @param {string} from upstream commit of the last synced release
  * @param {string} to upstream commit of the release to sync
- * @param {string} [forkVersion]
+ * @param { { forkVersion?: string, ignore: string[] } } options
  *
- * @return { { base: string, upstream: string } } commits to merge
+ * @return { { base: string, upstream: string, ignored: string[] } } commits to merge, ignored files
  */
-function prepareUpstream(git, from, to, forkVersion) {
+function prepareUpstream(git, from, to, { forkVersion, ignore }) {
   const baseFiles = {};
 
   const upstreamFiles = {
@@ -40393,11 +40430,21 @@ function prepareUpstream(git, from, to, forkVersion) {
     }
   }
 
+  const ignored = ignore.length
+    ? git([ 'diff', '--name-only', '-z', '--no-renames', from, to ], { trim: false }).stdout.split('\0').filter(path => path && path !== CHANGELOG_PATH && isIgnored(path, ignore))
+    : [];
+
+  // keep the original entry, so that binary files stay intact
+  for (const path of ignored) {
+    upstreamFiles[path] = baseFiles[path] || readEntry(git, from, path);
+  }
+
   const commit = (ref, files) => git([ 'commit-tree', writeTree(git, ref, files), '-m', 'sync-fork' ]).stdout;
 
   return {
     base: commit(from, baseFiles),
-    upstream: commit(to, upstreamFiles)
+    upstream: commit(to, upstreamFiles),
+    ignored
   };
 }
 
@@ -40428,17 +40475,21 @@ function readPackageVersion(git, ref) {
  * @param { { tag: string, version: string } } options.from last synced release
  * @param { { tag: string, version: string } } options.to release to sync
  * @param {string} options.message
+ * @param {string[]} [options.ignore] glob patterns of files to keep as they are in the fork
  *
- * @return { { commit: string | null, conflicts: string[], changelog: 'updated' | 'no-entries' | 'missing' } }
+ * @return { { commit: string | null, conflicts: string[], changelog: 'updated' | 'no-entries' | 'missing', ignored: string[] } }
  *   `commit` is null if nothing changed and nothing conflicts
  */
-function squashUpstream(git, { branch, name, from, to, message }) {
+function squashUpstream(git, { branch, name, from, to, message, ignore = [] }) {
   const head = `refs/remotes/origin/${ branch }`;
 
   const fromCommit = `refs/upstream-tags/${ from.tag }^{commit}`;
   const toCommit = `refs/upstream-tags/${ to.tag }^{commit}`;
 
-  const { base, upstream } = prepareUpstream(git, fromCommit, toCommit, readPackageVersion(git, head));
+  const { base, upstream, ignored } = prepareUpstream(git, fromCommit, toCommit, {
+    forkVersion: readPackageVersion(git, head),
+    ignore
+  });
 
   const { stdout } = git([
     'merge-tree',
@@ -40478,14 +40529,14 @@ function squashUpstream(git, { branch, name, from, to, message }) {
   }
 
   if (!conflicts.length && tree === git([ 'rev-parse', `${ head }^{tree}` ]).stdout) {
-    return { commit: null, conflicts, changelog };
+    return { commit: null, conflicts, changelog, ignored };
   }
 
   const body = [ `Tracking upstream ${ name }@${ to.version }.`, entries ].filter(Boolean).join('\n\n');
 
   const commit = git([ 'commit-tree', tree, '-p', head, '-F', '-' ], { input: `${ message }\n\n${ body }\n` }).stdout;
 
-  return { commit, conflicts, changelog };
+  return { commit, conflicts, changelog, ignored };
 }
 
 ;// CONCATENATED MODULE: ./src/sync-fork/index.js
@@ -40505,6 +40556,7 @@ async function run() {
   const token = getInput('token', { required: true });
   const dryRun = sync_fork_getBooleanInput('dry-run');
   const draft = sync_fork_getBooleanInput('draft');
+  const ignore = getMultilineInput('ignore').map(pattern => pattern.trim()).filter(Boolean);
 
   core_setSecret(token);
   setOutput('created', 'false');
@@ -40589,13 +40641,18 @@ async function run() {
 
     const title = getSyncTitle(name, latest.version);
 
-    const { commit, conflicts, changelog } = squashUpstream(git, {
+    const { commit, conflicts, changelog, ignored } = squashUpstream(git, {
       branch,
       name,
       from: last,
       to: latest,
-      message: title
+      message: title,
+      ignore
     });
+
+    if (ignored.length) {
+      info(`Ignored upstream changes to ${ ignored.join(', ') }`);
+    }
 
     if (!commit) {
       return skip(`${ repository }#${ branch } already contains the changes of ${ upstream }@${ latest.version }`);
@@ -40609,7 +40666,7 @@ async function run() {
 
     const body = fillPullRequestTemplate(
       await findPullRequestTemplate(rest, { owner, repo }),
-      getPullRequestBody({ upstream, from: last, to: latest, conflicts, changelog })
+      getPullRequestBody({ upstream, from: last, to: latest, conflicts, changelog, ignored })
     );
 
     if (dryRun) {
