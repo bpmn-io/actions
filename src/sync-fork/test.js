@@ -17,6 +17,7 @@ import {
   getPullRequestBody,
   getSyncBranch,
   getSyncTitle,
+  isIgnored,
   parseMergeTree,
   parseSyncedVersion,
   setPackageVersion,
@@ -356,6 +357,21 @@ describe('sync-fork/util', function() {
   });
 
 
+  describe('isIgnored', function() {
+
+    it('should match glob patterns', function() {
+
+      // when
+      const ignored = [ '.github/workflows/CI.yml', 'test/spec.js', 'src/index.js' ]
+        .filter(path => isIgnored(path, [ '.github/**', 'test/*.js' ]));
+
+      // then
+      expect(ignored).to.eql([ '.github/workflows/CI.yml', 'test/spec.js' ]);
+    });
+
+  });
+
+
   describe('getChangelogEntries', function() {
 
     const CHANGELOG = [
@@ -672,12 +688,13 @@ describe('sync-fork/util', function() {
       git([ 'commit', '--quiet', '-m', message ]);
     }
 
-    function setup({ squashed = true } = {}) {
+    function setup({ squashed = true, initial = {}, changed = {} } = {}) {
       const upstream = createGit(upstreamDir, ENV);
 
       upstream([ 'init', '--quiet', '--initial-branch=main' ]);
       commit(upstreamDir, {
         'index.js': 'a\n',
+        ...initial,
         ...upstreamFiles('1.0.0', '^1.0.0', [ '## 1.0.0', '', '* `FEAT`: a', '' ])
       }, 'initial');
       upstream([ 'tag', 'v1.0.0' ]);
@@ -706,6 +723,7 @@ describe('sync-fork/util', function() {
       commit(upstreamDir, {
         'index.js': 'a\nb\nc\n',
         'NEW.md': 'new\n',
+        ...changed,
         ...upstreamFiles('1.2.0', '^1.1.0', [
           '## 1.2.0', '', '* `FEAT`: c', '',
           '## 1.1.1', '', '* `FIX`: b', '',
@@ -717,7 +735,7 @@ describe('sync-fork/util', function() {
       upstream([ 'tag', 'v2.0.0-alpha.0' ]);
     }
 
-    function sync() {
+    function sync(options = {}) {
       const git = createGit(workDir, ENV);
 
       fetchRepositories(git, { forkUrl: forkDir, upstreamUrl: upstreamDir, branch: 'main' });
@@ -729,7 +747,8 @@ describe('sync-fork/util', function() {
         name: 'upstream',
         from: last,
         to: latest,
-        message: `sync: update to upstream upstream@${ latest.version }`
+        message: `sync: update to upstream upstream@${ latest.version }`,
+        ...options
       });
 
       const show = (path) => git([ 'show', `${ result.commit }:${ path }` ], { trim: false }).stdout;
@@ -854,6 +873,55 @@ describe('sync-fork/util', function() {
 
       // then
       expect(git([ 'diff', '--name-only', `${ syncCommit }^`, syncCommit ]).stdout).to.equal('CHANGELOG.md');
+    });
+
+
+    it('should ignore upstream changes to ignored files', function() {
+
+      // given
+      setup();
+
+      // when
+      const { git, commit: syncCommit, ignored } = sync({ ignore: [ '*.md' ] });
+
+      // then
+      expect(ignored).to.eql([ 'NEW.md' ]);
+      expect(git([ 'ls-tree', '--name-only', syncCommit ]).stdout.split('\n')).not.to.include('NEW.md');
+    });
+
+
+    it('should keep ignored binary file and non-ASCII path', function() {
+
+      // given
+      setup({
+        initial: { 'image.bin': Buffer.from([ 0xff, 0xfe, 0x00, 0x80 ]), 'über.txt': 'a\n' },
+        changed: { 'image.bin': Buffer.from([ 0x01 ]), 'über.txt': 'b\n' }
+      });
+
+      // when
+      const { git, commit: syncCommit, ignored } = sync({ ignore: [ '*.bin', '*.txt' ] });
+
+      // then
+      expect(ignored).to.eql([ 'image.bin', 'über.txt' ]);
+
+      for (const path of ignored) {
+        expect(git([ 'rev-parse', `${ syncCommit }:${ path }` ]).stdout).to.equal(
+          git([ 'rev-parse', `refs/upstream-tags/v1.0.0:${ path }` ]).stdout
+        );
+      }
+    });
+
+
+    it('should keep ignored package file', function() {
+
+      // given
+      setup();
+
+      // when
+      const { show } = sync({ ignore: [ 'package.json' ] });
+
+      // then
+      expect(show('package.json')).to.equal(pkg('@fork/upstream', '0.2.0', '^1.0.0'));
     });
 
 
