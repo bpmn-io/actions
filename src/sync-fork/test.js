@@ -17,6 +17,7 @@ import {
   getPullRequestBody,
   getSyncBranch,
   getSyncTitle,
+  isIgnored,
   parseMergeTree,
   parseSyncedVersion,
   setPackageVersion,
@@ -351,6 +352,21 @@ describe('sync-fork/util', function() {
 
       // then
       expect(result).to.be.null;
+    });
+
+  });
+
+
+  describe('isIgnored', function() {
+
+    it('should match glob patterns', function() {
+
+      // when
+      const ignored = [ '.github/workflows/CI.yml', 'test/spec.js', 'src/index.js' ]
+        .filter(path => isIgnored(path, [ '.github/**', 'test/*.js' ]));
+
+      // then
+      expect(ignored).to.eql([ '.github/workflows/CI.yml', 'test/spec.js' ]);
     });
 
   });
@@ -717,7 +733,7 @@ describe('sync-fork/util', function() {
       upstream([ 'tag', 'v2.0.0-alpha.0' ]);
     }
 
-    function sync() {
+    function sync(options = {}) {
       const git = createGit(workDir, ENV);
 
       fetchRepositories(git, { forkUrl: forkDir, upstreamUrl: upstreamDir, branch: 'main' });
@@ -729,7 +745,8 @@ describe('sync-fork/util', function() {
         name: 'upstream',
         from: last,
         to: latest,
-        message: `sync: update to upstream upstream@${ latest.version }`
+        message: `sync: update to upstream upstream@${ latest.version }`,
+        ...options
       });
 
       const show = (path) => git([ 'show', `${ result.commit }:${ path }` ], { trim: false }).stdout;
@@ -854,6 +871,33 @@ describe('sync-fork/util', function() {
 
       // then
       expect(git([ 'diff', '--name-only', `${ syncCommit }^`, syncCommit ]).stdout).to.equal('CHANGELOG.md');
+    });
+
+
+    it('should ignore upstream changes to ignored files', function() {
+
+      // given
+      setup();
+
+      // when
+      const { git, commit: syncCommit, ignored } = sync({ ignore: [ '*.md' ] });
+
+      // then
+      expect(ignored).to.eql([ 'NEW.md' ]);
+      expect(git([ 'ls-tree', '--name-only', syncCommit ]).stdout.split('\n')).not.to.include('NEW.md');
+    });
+
+
+    it('should keep ignored package file', function() {
+
+      // given
+      setup();
+
+      // when
+      const { show } = sync({ ignore: [ 'package.json' ] });
+
+      // then
+      expect(show('package.json')).to.equal(pkg('@fork/upstream', '0.2.0', '^1.0.0'));
     });
 
 

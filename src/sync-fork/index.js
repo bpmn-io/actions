@@ -26,6 +26,7 @@ async function run() {
   const token = core.getInput('token', { required: true });
   const dryRun = getBooleanInput('dry-run');
   const draft = getBooleanInput('draft');
+  const ignore = core.getMultilineInput('ignore').map(pattern => pattern.trim()).filter(Boolean);
 
   core.setSecret(token);
   core.setOutput('created', 'false');
@@ -110,13 +111,18 @@ async function run() {
 
     const title = getSyncTitle(name, latest.version);
 
-    const { commit, conflicts, changelog } = squashUpstream(git, {
+    const { commit, conflicts, changelog, ignored } = squashUpstream(git, {
       branch,
       name,
       from: last,
       to: latest,
-      message: title
+      message: title,
+      ignore
     });
+
+    if (ignored.length) {
+      core.info(`Ignored upstream changes to ${ ignored.join(', ') }`);
+    }
 
     if (!commit) {
       return skip(`${ repository }#${ branch } already contains the changes of ${ upstream }@${ latest.version }`);
@@ -130,7 +136,7 @@ async function run() {
 
     const body = fillPullRequestTemplate(
       await findPullRequestTemplate(rest, { owner, repo }),
-      getPullRequestBody({ upstream, from: last, to: latest, conflicts, changelog })
+      getPullRequestBody({ upstream, from: last, to: latest, conflicts, changelog, ignored })
     );
 
     if (dryRun) {
